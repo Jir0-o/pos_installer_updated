@@ -1,0 +1,235 @@
+<html>
+<head>
+<HTA:APPLICATION ID="POSInstaller" APPLICATIONNAME="Universal POS - One-Click Installer"
+  SCROLL="yes" SINGLEINSTANCE="yes" BORDER="thick" CAPTION="yes" SYSMENU="yes"
+  MAXIMIZEBUTTON="yes" MINIMIZEBUTTON="yes" WINDOWSTATE="normal">
+<title>Universal POS - One-Click Installer</title>
+<style>
+  html{background:#0b1220} body{margin:0;background:#0b1220;color:#e5e7eb;font-family:Segoe UI,system-ui}
+  .wrap{max-width:760px;margin:24px auto;padding:16px}
+  .card{background:#0f172a;border:1px solid #1f2937;border-radius:12px;padding:16px;margin-bottom:12px}
+  .row{display:flex;gap:8px;flex-wrap:wrap}
+  label{display:block;margin:6px 0 4px;color:#cbd5e1;font-size:13px}
+  input,select,button{font-family:inherit;font-size:14px}
+  input,select{width:100%;padding:8px;border-radius:8px;border:1px solid #1f2937;background:#0b1220;color:#e5e7eb}
+  .btn{border:0;border-radius:8px;padding:10px 14px;background:#2563eb;color:#fff;cursor:pointer}
+  .btn.ghost{background:#111827;color:#cbd5e1;border:1px solid #1f2937}
+  .btn[disabled]{opacity:.5;cursor:not-allowed}
+  .muted{color:#94a3b8;font-size:12px}
+  .stack{display:grid;gap:10px}
+  .pb{background:#111827;border:1px solid #1f2937;border-radius:10px;padding:10px}
+  .pb h4{margin:0 0 6px;font-size:13px;color:#cbd5e1}
+  .bar{height:10px;border-radius:8px;background:#0b1220;overflow:hidden;border:1px solid #1f2937}
+  .fill{height:100%;width:0%;background:#2563eb;transition:width .15s}
+  .stage{font-size:12px;color:#9ca3af;margin-top:6px;min-height:16px}
+  .ok{color:#10b981}
+  .warn{color:#f59e0b}
+  .err{color:#ef4444}
+  .footer{display:flex;gap:8px;justify-content:flex-end}
+</style>
+<script language="JScript">
+var sh, fso, timer=null, statusFile="", isRunning=false, lastLine="";
+var STAGES=["bootstrap","git","node","xampp","project","composer","npm","final"];
+function byId(id){return document.getElementById(id)}
+function init(){
+  try{
+    var W=820,H=640; window.resizeTo(W,H);
+    var aw=screen.availWidth,ah=screen.availHeight; window.moveTo((aw-W)/2,(ah-H)/2);
+    sh=new ActiveXObject("WScript.Shell");
+    fso=new ActiveXObject("Scripting.FileSystemObject");
+    // build progress blocks
+    var box=byId('progressBox');
+    for(var i=0;i<STAGES.length;i++){
+      var s=STAGES[i];
+      var el=document.createElement('div'); el.className="pb"; el.id="pb-"+s;
+      var titleMap={
+        bootstrap:"Bootstrap",
+        git:"Git",
+        node:"Node",
+        xampp:"XAMPP / PHP",
+        project:"Project Files",
+        composer:"Composer",
+        npm:"Node Modules",
+        final:"Finish"
+      };
+      el.innerHTML='' +
+        '<h4>'+titleMap[s]+'</h4>' +
+        '<div class="bar"><div class="fill" id="bar-'+s+'"></div></div>' +
+        '<div class="stage" id="txt-'+s+'">Waiting…</div>';
+      box.appendChild(el);
+    }
+  }catch(e){ alert("Must run via mshta.exe"); }
+}
+function browseDir(){
+  try{
+    var shell=new ActiveXObject("Shell.Application");
+    var folder=shell.BrowseForFolder(0,"Select install folder",0,"C:\\");
+    if(folder) byId('projectDir').value=folder.Self.Path;
+  }catch(e){ alert("Folder picker failed: "+e.message); }
+}
+function setUI(dis){
+  byId('projectDir').disabled=dis;
+  byId('force').disabled=dis;
+  byId('instGit').disabled=dis;
+  byId('instNode').disabled=dis;
+  byId('instComposer').disabled=dis;
+  byId('instNodeMods').disabled=dis;
+  byId('btnInstall').disabled=dis;
+  byId('btnCancel').disabled=!dis;
+}
+function clearBars(){
+  for(var i=0;i<STAGES.length;i++){
+    byId('bar-'+STAGES[i]).style.width="0%";
+    byId('txt-'+STAGES[i]).innerText="Waiting…";
+  }
+  byId('overall').style.width="0%";
+  byId('txt-overall').innerText="Idle";
+}
+function runInstaller(){
+  var dir=byId('projectDir').value;
+  var force=byId('force').value==="yes";
+  var doGit=byId('instGit').checked;
+  var doNode=byId('instNode').checked;
+  var doComp=byId('instComposer').checked;
+  var doMods=byId('instNodeMods').checked;
+
+  // status file in %TEMP%
+  var temp=sh.ExpandEnvironmentStrings("%TEMP%");
+  statusFile=temp+"\\pos_installer_status.jsonl";
+  // reset status file
+  try{ if(fso.FileExists(statusFile)){ fso.DeleteFile(statusFile,true); } }catch(e){}
+
+  // find setup.ps1 next to this HTA
+  var here=location.pathname; if(here.indexOf("file:///")==0) here=here.substr(8);
+  if(here.charAt(1)!=':') here=here.replace(/^\//,'');
+  var ps1=here.substring(0,here.lastIndexOf("\\"))+"\\setup.ps1";
+
+  var args='-NoLogo -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "'+ps1+'" ' +
+           '-ProjectDir "'+dir.replace(/"/g,'`"')+'" ' +
+           '-StatusFile "'+statusFile.replace(/"/g,'`"')+'" ';
+  if(!doGit)  args+='-SkipGit ';
+  if(!doNode) args+='-SkipNode ';
+  if(!doComp) args+='-SkipComposer ';
+  if(!doMods) args+='-SkipNodeModules ';
+  if(force)   args+='-Force ';
+
+  clearBars(); setUI(true); isRunning=true; lastLine="";
+  startPolling();
+  try{
+    // elevation
+    var shellApp=new ActiveXObject("Shell.Application");
+    shellApp.ShellExecute("powershell.exe", args, "", "runas", 0); // hidden window
+  }catch(e){
+    stopPolling();
+    setUI(false);
+    alert("Failed to start: "+e.message);
+  }
+}
+function cancelRun(){
+  if(!isRunning){ window.close(); return; }
+  var r=confirm("Cancel installation process?");
+  if(!r) return;
+  // Write a cancel flag alongside the status file. PS checks it.
+  try{
+    var cf=statusFile.replace(/\.jsonl$/i,".cancel");
+    var ts=fso.CreateTextFile(cf,true); ts.WriteLine("cancel"); ts.Close();
+  }catch(e){}
+}
+function startPolling(){
+  if(timer) window.clearInterval(timer);
+  timer=window.setInterval(readStatus, 300);
+}
+function stopPolling(){
+  if(timer){ window.clearInterval(timer); timer=null; }
+}
+function setStage(stage,pct,text,klass){
+  if(STAGES.indexOf(stage)<0) return;
+  byId('bar-'+stage).style.width=pct+"%";
+  var t=byId('txt-'+stage);
+  t.className="stage"+(klass?(" "+klass):"");
+  t.innerText=text;
+  // overall heuristic
+  var sum=0,count=0;
+  for(var i=0;i<STAGES.length;i++){
+    var w=byId('bar-'+STAGES[i]).style.width;
+    if(w && w.indexOf("%")>0){ sum+=parseInt(w,10); count++; }
+  }
+  var overall=Math.floor(sum/Math.max(count,1));
+  byId('overall').style.width=overall+"%";
+  byId('txt-overall').innerText="Overall "+overall+"%";
+}
+function readStatus(){
+  try{
+    if(!fso.FileExists(statusFile)) return;
+    var f=fso.OpenTextFile(statusFile, 1, false);
+    var last=""; while(!f.AtEndOfStream){ last=f.ReadLine(); }
+    f.Close();
+    if(!last || last===lastLine) return;
+    lastLine=last;
+    var rec = eval('('+last+')'); // JSON line
+    // rec = {stage:"git", pct:47, text:"Downloading...", level:"info|ok|warn|err", done:true|false}
+    var klass = rec.level==="ok"?"ok":(rec.level==="warn"?"warn":(rec.level==="err"?"err":""));
+    setStage(rec.stage, rec.pct, rec.text, klass);
+    if(rec.stage==="final" && rec.done){
+      stopPolling(); isRunning=false; setUI(false);
+      byId('txt-final').className="stage ok";
+      alert("Installation completed.");
+    }
+    if(rec.level==="err"){
+      stopPolling(); isRunning=false; setUI(false);
+      alert("Failed: "+rec.text);
+    }
+  }catch(e){
+    // ignore parse errors in-flight
+  }
+}
+</script>
+</head>
+<body onload="init()">
+  <div class="wrap">
+    <div class="card">
+      <h3 style="margin:0 0 8px">Universal POS — One-Click Installer</h3>
+      <div class="muted">Installer shows live download and install progress. UAC prompt will appear once.</div>
+    </div>
+
+    <div class="card">
+      <label>Install folder</label>
+      <div class="row">
+        <input id="projectDir" value="C:\POSApp">
+        <button class="btn ghost" onclick="browseDir()">Browse</button>
+      </div>
+      <div class="row" style="margin-top:8px">
+        <div style="flex:1">
+          <label>Overwrite if exists</label>
+          <select id="force">
+            <option value="yes" selected>Yes, replace (backup)</option>
+            <option value="no">No, abort</option>
+          </select>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <label style="margin-bottom:6px">Install components</label>
+      <div class="row">
+        <label><input id="instGit" type="checkbox" checked> Git</label>
+        <label><input id="instNode" type="checkbox" checked> Node</label>
+        <label><input id="instComposer" type="checkbox" checked> Composer</label>
+        <label><input id="instNodeMods" type="checkbox" checked> Node Modules</label>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="pb">
+        <div class="bar"><div class="fill" id="overall" style="width:0%"></div></div>
+        <div class="stage" id="txt-overall">Idle</div>
+      </div>
+      <div id="progressBox" class="stack"></div>
+      <div class="footer">
+        <button id="btnInstall" class="btn" onclick="runInstaller()">Install</button>
+        <button id="btnCancel"  class="btn ghost" onclick="cancelRun()">Cancel</button>
+      </div>
+    </div>
+  </div>
+</body>
+</html>
